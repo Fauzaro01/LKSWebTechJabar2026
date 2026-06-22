@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connection Visualizer</title>
+  <style>
+    *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #f5f5f5;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      user-select: none;
+    }
+
+    /* ── CANVAS ── */
+    #canvas {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      cursor: default;
+    }
+    #canvas::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-image:
+        repeating-linear-gradient(45deg,  rgba(0,0,0,.07) 0 1px, transparent 1px 20px),
+        repeating-linear-gradient(-45deg, rgba(0,0,0,.07) 0 1px, transparent 1px 20px);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ── SVG EDGES ── */
+    #svg-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* ── NODES ── */
+    .node {
+      position: absolute;
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: 2px solid #222;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 600;
+      color: #222;
+      cursor: pointer;
+      z-index: 10;
+      transform: translate(-50%, -50%);
+      transition: border-color .15s, color .15s;
+    }
+    .node.selected     { border-color: #e00; color: #e00; }
+    .node.path-hl      { border-color: #e00; color: #e00; }
+
+    /* ── FORMS ── */
+    .popup-form {
+      position: absolute;
+      background: #fff;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      padding: 8px 10px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 200;
+      box-shadow: 0 2px 8px rgba(0,0,0,.15);
+      min-width: 180px;
+    }
+    .popup-form.visible { display: flex; }
+    .popup-form label   { font-size: 12px; font-weight: 600; color: #333; }
+    .popup-form .row    { display: flex; gap: 6px; align-items: center; }
+    .popup-form input   {
+      flex: 1; padding: 4px 8px;
+      border: 1px solid #ccc; border-radius: 3px;
+      font-size: 13px; outline: none;
+    }
+    .popup-form input:focus { border-color: #555; }
+    .popup-form button  {
+      padding: 4px 10px; background: #fff;
+      border: 1px solid #ccc; border-radius: 3px;
+      cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .popup-form button:hover { background: #f0f0f0; }
+
+    /* ── NAV BAR ── */
+    #nav-bar {
+      position: fixed;
+      bottom: 30px; left: 50%;
+      transform: translateX(-50%);
+      background: #fff;
+      border: 1px solid #ccc;
+      border-radius: 30px;
+      padding: 8px 18px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      z-index: 300;
+      box-shadow: 0 2px 12px rgba(0,0,0,.12);
+      transition: opacity .3s, transform .3s;
+    }
+    #nav-bar.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(-50%) translateY(10px);
+    }
+
+    .nav-item {
+      display: flex; align-items: center; gap: 5px;
+      cursor: pointer; font-size: 12px; color: #333;
+      padding: 4px 6px; border-radius: 4px;
+      transition: color .15s, background .15s;
+      white-space: nowrap;
+    }
+    .nav-item:hover          { background: #f0f0f0; }
+    .nav-item.active         { color: #e00; }
+    .nav-item.disabled       { color: #bbb; pointer-events: none; }
+    .nav-item svg            { width: 13px; height: 13px; }
+
+    .nav-sep { width: 1px; height: 20px; background: #e0e0e0; }
+
+    /* ── SHOW NAV BUTTON ── */
+    #show-nav-btn {
+      position: fixed;
+      bottom: 30px; left: 50%;
+      transform: translateX(-50%);
+      background: #fff;
+      border: 1px solid #ccc;
+      border-radius: 50%;
+      width: 36px; height: 36px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer;
+      z-index: 300;
+      box-shadow: 0 2px 8px rgba(0,0,0,.12);
+      transition: opacity .3s;
+    }
+    #show-nav-btn.hidden { opacity: 0; pointer-events: none; }
+
+    /* ── CHOOSE TARGET LABEL ── */
+    #choose-label {
+      position: fixed;
+      bottom: 90px; left: 50%;
+      transform: translateX(-50%);
+      font-size: 13px; font-weight: 600; color: #222;
+      z-index: 300;
+      display: none;
+      background: rgba(255,255,255,.9);
+      padding: 4px 12px; border-radius: 4px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.1);
+    }
+    #choose-label.visible { display: block; }
+  </style>
+</head>
+<body>
+
+<svg id="svg-layer" xmlns="http://www.w3.org/2000/svg">
+  <g id="edges-g"></g>
+  <line id="temp-line" stroke="#aaa" stroke-width="1.5" stroke-dasharray="6 4" display="none"/>
+</svg>
+
+<div id="canvas"></div>
+
+<!-- Create node form -->
+<div id="create-form" class="popup-form">
+  <label>Create node</label>
+  <div class="row">
+    <input id="create-inp" type="text" placeholder="A" maxlength="10" />
+    <button id="create-btn">Create</button>
+  </div>
+</div>
+
+<!-- Distance form -->
+<div id="dist-form" class="popup-form">
+  <label>Distance</label>
+  <div class="row">
+    <input id="dist-inp" type="number" placeholder="12" min="0" />
+    <button id="dist-btn">Connect</button>
+  </div>
+</div>
+
+<div id="choose-label">Choose Target Node</div>
+
+<!-- Bottom nav bar -->
+<div id="nav-bar" class="hidden">
+  <!-- Save Image -->
+  <div class="nav-item" id="nav-save">
+    <svg viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M10.8333 8.66667C10.977 8.66667 11.1148 8.72373 11.2164 8.82532C11.3179 8.9269 11.375 9.06467 11.375 9.20833V10.2917C11.375 10.7226 11.2038 11.136 10.899 11.4407C10.5943 11.7455 10.181 11.9167 9.75 11.9167H3.25C2.81902 11.9167 2.4057 11.7455 2.10095 11.4407C1.7962 11.136 1.625 10.7226 1.625 10.2917V9.20833C1.625 9.06467 1.68207 8.9269 1.78365 8.82532C1.88523 8.72373 2.02301 8.66667 2.16667 8.66667C2.31033 8.66667 2.4481 8.72373 2.54968 8.82532C2.65127 8.9269 2.70833 9.06467 2.70833 9.20833V10.2917C2.70833 10.4353 2.7654 10.5731 2.86698 10.6747C2.96857 10.7763 3.10634 10.8333 3.25 10.8333H9.75C9.89366 10.8333 10.0314 10.7763 10.133 10.6747C10.2346 10.5731 10.2917 10.4353 10.2917 10.2917V9.20833C10.2917 9.06467 10.3487 8.9269 10.4503 8.82532C10.5519 8.72373 10.6897 8.66667 10.8333 8.66667ZM6.5 1.625C6.64366 1.625 6.78143 1.68207 6.88302 1.78365C6.9846 1.88523 7.04167 2.02301 7.04167 2.16667V7.35854L8.82538 5.57538C8.92753 5.47671 9.06436 5.42211 9.20638 5.42334C9.34841 5.42458 9.48426 5.48154 9.58469 5.58197C9.68512 5.6824 9.74209 5.81826 9.74332 5.96028C9.74456 6.10231 9.68996 6.23913 9.59129 6.34129L6.88296 9.04963C6.86759 9.06504 6.85131 9.07951 6.83421 9.09296L6.88296 9.04963C6.78573 9.14675 6.65523 9.20329 6.51788 9.20779L6.5 9.20833H6.48267L6.45342 9.20617L6.5 9.20833C6.37883 9.20834 6.26115 9.16772 6.16579 9.09296C6.14869 9.07951 6.13241 9.06504 6.11704 9.04963L3.40871 6.34129C3.31004 6.23913 3.25544 6.10231 3.25668 5.96028C3.25791 5.81826 3.31488 5.6824 3.41531 5.58197C3.51574 5.48154 3.65159 5.42458 3.79362 5.42334C3.93564 5.42211 4.07247 5.47671 4.17462 5.57538L5.95833 7.35854V2.16667C5.95833 2.02301 6.0154 1.88523 6.11698 1.78365C6.21857 1.68207 6.35634 1.625 6.5 1.625Z" fill="currentColor"/>
+    </svg>
+    Save Image
+  </div>
+  <div class="nav-sep"></div>
+
+  <!-- Find Path -->
+  <div class="nav-item" id="nav-path">
+    <svg viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M10.7521 4.40912L10.5029 3.15245C10.3242 2.26954 9.54418 1.63037 8.64501 1.63037C7.74584 1.63037 7.02001 2.22079 6.80876 3.06579L5.15668 9.67954C5.06459 10.0425 4.74501 10.297 4.37126 10.297C3.99751 10.297 3.65084 10.0208 3.57501 9.64162L3.35293 8.54204C3.64622 8.41705 3.89644 8.20882 4.07262 7.94311C4.24881 7.67739 4.34322 7.36585 4.34418 7.04704C4.34418 6.15329 3.61293 5.42204 2.71918 5.42204C1.82543 5.42204 1.09418 6.15329 1.09418 7.04704C1.09418 7.7837 1.58709 8.4012 2.25876 8.5962L2.50793 9.85287C2.68668 10.7358 3.46668 11.375 4.36584 11.375C5.26501 11.375 5.99084 10.7845 6.20209 9.93954L7.85418 3.32579C7.94626 2.96287 8.26584 2.70829 8.63959 2.70829C9.01334 2.70829 9.36001 2.98454 9.43584 3.3637L9.65793 4.46329C9.36463 4.58827 9.11441 4.7965 8.93823 5.06222C8.76205 5.32793 8.66764 5.63947 8.66668 5.95829C8.66668 6.85204 9.39793 7.58329 10.2917 7.58329C11.1854 7.58329 11.9167 6.85204 11.9167 5.95829C11.9167 5.22162 11.4238 4.60412 10.7521 4.40912ZM2.70834 6.49995C3.00626 6.49995 3.25001 6.7437 3.25001 7.04162C3.25001 7.33954 3.00626 7.58329 2.70834 7.58329C2.41043 7.58329 2.16668 7.33954 2.16668 7.04162C2.16668 6.7437 2.41043 6.49995 2.70834 6.49995ZM10.2917 6.49995C9.99376 6.49995 9.75001 6.2562 9.75001 5.95829C9.75001 5.66037 9.99376 5.41662 10.2917 5.41662C10.5896 5.41662 10.8333 5.66037 10.8333 5.95829C10.8333 6.2562 10.5896 6.49995 10.2917 6.49995Z" fill="currentColor"/>
+    </svg>
+    Find Path
+  </div>
+  <div class="nav-sep"></div>
+
+  <!-- Connect -->
+  <div class="nav-item disabled" id="nav-connect">
+    <svg viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <g clip-path="url(#cc)">
+        <path d="M9.34374 6.50406C8.73168 6.50464 8.13614 6.70268 7.64562 7.06875L5.93124 5.35437C6.30164 4.86742 6.5015 4.27212 6.49999 3.66031C6.5016 3.01962 6.2868 2.39715 5.8904 1.8938C5.49401 1.39045 4.93925 1.0357 4.31604 0.887049C3.69282 0.738399 3.03767 0.804558 2.45676 1.0748C1.87585 1.34505 1.40322 1.80354 1.11546 2.37599C0.827703 2.94843 0.741685 3.60127 0.871346 4.22871C1.00101 4.85615 1.33875 5.42142 1.82984 5.83291C2.32093 6.2444 2.93658 6.478 3.57703 6.49585C4.21748 6.5137 4.84519 6.31475 5.35843 5.93125L7.06874 7.64562C6.68535 8.15873 6.4864 8.78624 6.50413 9.42652C6.52185 10.0668 6.75522 10.6823 7.16642 11.1734C7.57763 11.6645 8.14258 12.0024 8.76978 12.1324C9.39698 12.2624 10.0497 12.1768 10.6222 11.8895C11.1947 11.6023 11.6534 11.1301 11.9241 10.5496C12.1948 9.9691 12.2616 9.3142 12.1136 8.69099C11.9657 8.06779 11.6117 7.51278 11.109 7.11587C10.6063 6.71895 9.98427 6.50338 9.34374 6.50406ZM1.62499 3.66031C1.62499 3.25857 1.74413 2.86585 1.96732 2.53181C2.19052 2.19777 2.50776 1.93742 2.87892 1.78368C3.25008 1.62994 3.6585 1.58971 4.05252 1.66809C4.44655 1.74647 4.80848 1.93992 5.09256 2.224C5.37663 2.50808 5.57009 2.87001 5.64846 3.26403C5.72684 3.65806 5.68662 4.06647 5.53288 4.43764C5.37913 4.8088 5.11878 5.12604 4.78475 5.34923C4.45071 5.57243 4.05799 5.69156 3.65624 5.69156C3.11752 5.69156 2.60087 5.47755 2.21993 5.09662C1.839 4.71569 1.62499 4.19903 1.62499 3.66031Z" fill="currentColor"/>
+      </g>
+      <defs><clipPath id="cc"><rect width="13" height="13" fill="white"/></clipPath></defs>
+    </svg>
+    Connect
+  </div>
+  <div class="nav-sep"></div>
+
+  <!-- Delete -->
+  <div class="nav-item disabled" id="nav-delete">
+    <svg viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M3.25001 10.2917C3.25001 10.579 3.36415 10.8545 3.56731 11.0577C3.77048 11.2609 4.04603 11.375 4.33334 11.375H8.66668C8.95399 11.375 9.22954 11.2609 9.43271 11.0577C9.63587 10.8545 9.75001 10.579 9.75001 10.2917V3.79167H3.25001V10.2917ZM4.33334 4.875H8.66668V10.2917H4.33334V4.875ZM8.39584 2.16667L7.85418 1.625H5.14584L4.60418 2.16667H2.70834V3.25H10.2917V2.16667H8.39584Z" fill="currentColor"/>
+    </svg>
+    Delete
+  </div>
+  <div class="nav-sep"></div>
+
+  <!-- Clear -->
+  <div class="nav-item" id="nav-clear">
+    <svg viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M10.3406 3.18141L11.0134 2.44102C11.1198 2.32107 11.1747 2.164 11.1661 2.00389C11.1575 1.84377 11.0861 1.6935 10.9674 1.58565C10.8487 1.47781 10.6924 1.42108 10.5321 1.42778C10.3719 1.43447 10.2208 1.50404 10.1116 1.62141L9.43921 2.36079C8.42718 1.64697 7.18918 1.32758 5.95813 1.46273C4.72708 1.59787 3.58784 2.17822 2.75477 3.0946C1.9217 4.01097 1.45222 5.20019 1.43465 6.43851C1.41709 7.67683 1.85266 8.87889 2.65941 9.81852L1.98656 10.5589C1.93161 10.6179 1.88893 10.6873 1.86098 10.7629C1.83303 10.8386 1.82037 10.919 1.82374 10.9996C1.8271 11.0801 1.84643 11.1592 1.88059 11.2323C1.91475 11.3053 1.96307 11.3709 2.02275 11.4251C2.08242 11.4793 2.15227 11.5212 2.22824 11.5482C2.30421 11.5753 2.38479 11.5869 2.46532 11.5826C2.54584 11.5783 2.6247 11.558 2.69733 11.523C2.76996 11.4879 2.83492 11.4388 2.88843 11.3785L3.56078 10.6391C4.57281 11.353 5.81081 11.6723 7.04186 11.5372C8.27291 11.4021 9.41214 10.8217 10.2452 9.90533C11.0783 8.98896 11.5478 7.79974 11.5653 6.56142C11.5829 5.3231 11.1473 4.12104 10.3406 3.18141ZM2.64062 6.49996C2.64003 5.80419 2.82769 5.12123 3.18372 4.52344C3.53974 3.92566 4.05086 3.43533 4.6629 3.10443C5.27495 2.77353 5.96511 2.61437 6.66026 2.64384C7.35541 2.6733 8.02963 2.89029 8.61148 3.2718L3.48714 8.90852C2.93846 8.22575 2.63977 7.37588 2.64062 6.49996ZM6.49999 10.3593C5.74956 10.3601 5.0154 10.1406 4.38851 9.72813L9.51285 4.09141C9.96748 4.65871 10.2525 5.34296 10.335 6.06525C10.4175 6.78754 10.2942 7.51845 9.97927 8.17368C9.66432 8.82891 9.17057 9.38176 8.55497 9.76848C7.93936 10.1552 7.22698 10.36 6.49999 10.3593Z" fill="currentColor"/>
+    </svg>
+    Clear
+  </div>
+</div>
+
+<!-- Show nav button -->
+<div id="show-nav-btn">
+  <svg width="13" height="12" viewBox="0 0 13 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M6.49512 0L12.9903 11.25H-7.34329e-05L6.49512 0Z" fill="black"/>
+  </svg>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  STATE
+// ═══════════════════════════════════════════════════════════════
+let nodes = [];   // {id, label, x, y}
+let edges = [];   // {id, from, to, distance}
+let nodeSeq = 0, edgeSeq = 0;
+
+let selectedId   = null;
+let mode         = 'default'; // 'default'|'connect'|'find-path'
+let connectSrc   = null;
+let pathSrc      = null;
+let connectTgt   = null;
+let pendingPos   = null;
+
+// interaction
+let isPanning    = false;
+let panStart     = {x:0,y:0};
+let isDragging   = false;
+let dragId       = null;
+let dragOff      = {x:0,y:0};
+let mouseDownOnNode = false;
+let mouseMoved   = false;
+
+// path
+let hlEdges = [];
+
+// nav timer
+let navTimer = null;
+
+// ═══════════════════════════════════════════════════════════════
+//  DOM REFS
+// ═══════════════════════════════════════════════════════════════
+const canvas      = document.getElementById('canvas');
+const svgEl       = document.getElementById('svg-layer');
+const edgesG      = document.getElementById('edges-g');
+const tempLine    = document.getElementById('temp-line');
+const createForm  = document.getElementById('create-form');
+const createInp   = document.getElementById('create-inp');
+const createBtnEl = document.getElementById('create-btn');
+const distForm    = document.getElementById('dist-form');
+const distInp     = document.getElementById('dist-inp');
+const distBtnEl   = document.getElementById('dist-btn');
+const chooseLabel = document.getElementById('choose-label');
+const navBar      = document.getElementById('nav-bar');
+const showNavBtn  = document.getElementById('show-nav-btn');
+const navSave     = document.getElementById('nav-save');
+const navPath     = document.getElementById('nav-path');
+const navConnect  = document.getElementById('nav-connect');
+const navDelete   = document.getElementById('nav-delete');
+const navClear    = document.getElementById('nav-clear');
+
+// ═══════════════════════════════════════════════════════════════
+//  PERSISTENCE
+// ═══════════════════════════════════════════════════════════════
+function save() {
+  try {
+    localStorage.setItem('nv2_nodes',   JSON.stringify(nodes));
+    localStorage.setItem('nv2_edges',   JSON.stringify(edges));
+    localStorage.setItem('nv2_nodeSeq', nodeSeq);
+    localStorage.setItem('nv2_edgeSeq', edgeSeq);
+  } catch(e){}
+}
+function load() {
+  try {
+    const n = localStorage.getItem('nv2_nodes');
+    const e = localStorage.getItem('nv2_edges');
+    if (n) nodes   = JSON.parse(n);
+    if (e) edges   = JSON.parse(e);
+    nodeSeq = parseInt(localStorage.getItem('nv2_nodeSeq') || 0);
+    edgeSeq = parseInt(localStorage.getItem('nv2_edgeSeq') || 0);
+  } catch(e){}
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  RENDER
+// ═══════════════════════════════════════════════════════════════
+function render() {
+  renderEdges();
+  renderNodes();
+}
+
+function renderNodes() {
+  // Remove stale
+  document.querySelectorAll('.node').forEach(el => {
+    if (!nodes.find(n => n.id === +el.dataset.id)) el.remove();
+  });
+  nodes.forEach(node => {
+    let el = document.getElementById('nd-' + node.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'node';
+      el.id = 'nd-' + node.id;
+      el.dataset.id = node.id;
+      canvas.appendChild(el);
+      bindNode(el);
+    }
+    el.textContent = node.label;
+    el.style.left  = node.x + 'px';
+    el.style.top   = node.y + 'px';
+    el.classList.toggle('selected', node.id === selectedId);
+    el.classList.toggle('path-hl',  hlEdges.length > 0 && isNodeInPath(node.id));
+  });
+}
+
+function isNodeInPath(id) {
+  return hlEdges.some(eid => {
+    const e = edges.find(e => e.id === eid);
+    return e && (e.from === id || e.to === id);
+  });
+}
+
+function renderEdges() {
+  edgesG.innerHTML = '';
+  const ns = 'http://www.w3.org/2000/svg';
+  edges.forEach(edge => {
+    const f = nodes.find(n => n.id === edge.from);
+    const t = nodes.find(n => n.id === edge.to);
+    if (!f || !t) return;
+    const hl = hlEdges.includes(edge.id);
+    const color = hl ? '#e00' : '#555';
+
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', f.x); line.setAttribute('y1', f.y);
+    line.setAttribute('x2', t.x); line.setAttribute('y2', t.y);
+    line.setAttribute('stroke', color);
+    line.setAttribute('stroke-width', '1.5');
+    line.setAttribute('stroke-dasharray', '6 4');
+    edgesG.appendChild(line);
+
+    const tx = document.createElementNS(ns, 'text');
+    tx.setAttribute('x', (f.x+t.x)/2);
+    tx.setAttribute('y', (f.y+t.y)/2 - 5);
+    tx.setAttribute('text-anchor', 'middle');
+    tx.setAttribute('font-size', '12');
+    tx.setAttribute('fill', hl ? '#e00' : '#444');
+    tx.setAttribute('font-family', 'Segoe UI, sans-serif');
+    tx.textContent = edge.distance;
+    edgesG.appendChild(tx);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  NODE BINDING
+// ═══════════════════════════════════════════════════════════════
+function bindNode(el) {
+  const id = +el.dataset.id;
+
+  el.addEventListener('mousedown', e => {
+    e.stopPropagation();
+    mouseDownOnNode = true;
+    mouseMoved = false;
+    isDragging = true;
+    dragId = id;
+    const node = nodes.find(n => n.id === id);
+    dragOff.x = e.clientX - node.x;
+    dragOff.y = e.clientY - node.y;
+  });
+
+  el.addEventListener('click', e => {
+    e.stopPropagation();
+    if (mouseMoved) return; // was a drag, not a click
+
+    if (mode === 'connect' && connectSrc !== null && id !== connectSrc) {
+      connectTgt = id;
+      openDistForm(e.clientX, e.clientY);
+      return;
+    }
+    if (mode === 'find-path' && pathSrc !== null && id !== pathSrc) {
+      runDijkstra(pathSrc, id);
+      return;
+    }
+    // normal select
+    selectedId = id;
+    updateNav();
+    render();
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  CANVAS EVENTS
+// ═══════════════════════════════════════════════════════════════
+canvas.addEventListener('dblclick', e => {
+  if (e.target !== canvas) return;
+  openCreateForm(e.clientX, e.clientY);
+});
+
+canvas.addEventListener('click', e => {
+  if (e.target !== canvas) return;
+  closeCreateForm();
+  // Clear path highlight on canvas click
+  if (hlEdges.length > 0) {
+    hlEdges = [];
+    render();
+    return;
+  }
+  selectedId = null;
+  updateNav();
+  render();
+});
+
+canvas.addEventListener('mousedown', e => {
+  if (e.target !== canvas) return;
+  mouseDownOnNode = false;
+  mouseMoved = false;
+  isPanning = true;
+  panStart.x = e.clientX;
+  panStart.y = e.clientY;
+  canvas.style.cursor = 'grabbing';
+});
+
+document.addEventListener('mousemove', e => {
+  if (isDragging && dragId !== null) {
+    const dx = Math.abs(e.clientX - (nodes.find(n=>n.id===dragId)?.x + dragOff.x - e.clientX)) ;
+    mouseMoved = true;
+    const node = nodes.find(n => n.id === dragId);
+    if (!node) return;
+    node.x = e.clientX - dragOff.x;
+    node.y = e.clientY - dragOff.y;
+    const el = document.getElementById('nd-' + dragId);
+    if (el) { el.style.left = node.x + 'px'; el.style.top = node.y + 'px'; }
+    renderEdges();
+    return;
+  }
+  if (isPanning) {
+    mouseMoved = true;
+    const dx = e.movementX;
+    const dy = e.movementY;
+    nodes.forEach(n => { n.x += dx; n.y += dy; });
+    render();
+  }
+});
+
+document.addEventListener('mouseup', e => {
+  if (isDragging) {
+    isDragging = false;
+    dragId = null;
+    save();
+  }
+  if (isPanning) {
+    isPanning = false;
+    canvas.style.cursor = 'default';
+    if (mouseMoved) save();
+  }
+  mouseDownOnNode = false;
+});
+
+// Ctrl+Scroll zoom
+window.addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  const factor = e.deltaY < 0 ? 1.1 : 0.9;
+  const cx = e.clientX, cy = e.clientY;
+  nodes.forEach(n => {
+    n.x = cx + (n.x - cx) * factor;
+    n.y = cy + (n.y - cy) * factor;
+  });
+  render();
+  save();
+}, { passive: false });
+
+// ═══════════════════════════════════════════════════════════════
+//  CREATE NODE FORM
+// ═══════════════════════════════════════════════════════════════
+function openCreateForm(x, y) {
+  pendingPos = {x, y};
+  createInp.value = '';
+  let fx = x + 10, fy = y + 10;
+  if (fx + 200 > window.innerWidth)  fx = x - 210;
+  if (fy + 80  > window.innerHeight) fy = y - 90;
+  createForm.style.left = fx + 'px';
+  createForm.style.top  = fy + 'px';
+  createForm.classList.add('visible');
+  setTimeout(() => createInp.focus(), 30);
+}
+function closeCreateForm() {
+  createForm.classList.remove('visible');
+  pendingPos = null;
+}
+function doCreate() {
+  const label = createInp.value.trim();
+  if (!label || !pendingPos) return;
+  nodes.push({ id: ++nodeSeq, label, x: pendingPos.x, y: pendingPos.y });
+  closeCreateForm();
+  render();
+  save();
+}
+createBtnEl.addEventListener('click', doCreate);
+createInp.addEventListener('keydown', e => {
+  if (e.key === 'Enter') doCreate();
+  if (e.key === 'Escape') closeCreateForm();
+});
+
+// ═══════════════════════════════════════════════════════════════
+//  DISTANCE FORM
+// ═══════════════════════════════════════════════════════════════
+function openDistForm(x, y) {
+  distInp.value = '';
+  distInp.style.borderColor = '';
+  let fx = x + 10, fy = y - 80;
+  if (fx + 200 > window.innerWidth) fx = x - 210;
+  if (fy < 10) fy = y + 10;
+  distForm.style.left = fx + 'px';
+  distForm.style.top  = fy + 'px';
+  distForm.classList.add('visible');
+
+  // Preview line
+  const f = nodes.find(n => n.id === connectSrc);
+  const t = nodes.find(n => n.id === connectTgt);
+  if (f && t) {
+    tempLine.setAttribute('x1', f.x); tempLine.setAttribute('y1', f.y);
+    tempLine.setAttribute('x2', t.x); tempLine.setAttribute('y2', t.y);
+    tempLine.setAttribute('display', 'inline');
+  }
+  setTimeout(() => distInp.focus(), 30);
+}
+function closeDistForm() {
+  distForm.classList.remove('visible');
+  tempLine.setAttribute('display', 'none');
+  connectTgt = null;
+}
+function doConnect() {
+  const v = distInp.value.trim();
+  if (!v || isNaN(Number(v))) {
+    distInp.style.borderColor = '#e00';
+    return;
+  }
+  const dist = Number(v);
+  const existing = edges.find(e =>
+    (e.from===connectSrc && e.to===connectTgt) ||
+    (e.from===connectTgt && e.to===connectSrc)
+  );
+  if (existing) {
+    existing.distance = dist;
+  } else {
+    edges.push({ id: ++edgeSeq, from: connectSrc, to: connectTgt, distance: dist });
+  }
+  closeDistForm();
+  exitConnectMode();
+  render();
+  save();
+}
+distBtnEl.addEventListener('click', doConnect);
+distInp.addEventListener('keydown', e => {
+  if (e.key === 'Enter') doConnect();
+  if (e.key === 'Escape') { closeDistForm(); exitConnectMode(); }
+});
+
+// ═══════════════════════════════════════════════════════════════
+//  MODES
+// ═══════════════════════════════════════════════════════════════
+function exitConnectMode() {
+  mode = 'default';
+  connectSrc = null;
+  connectTgt = null;
+  chooseLabel.classList.remove('visible');
+  navConnect.classList.remove('active');
+}
+function exitPathMode() {
+  mode = 'default';
+  pathSrc = null;
+  navPath.classList.remove('active');
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  NAV BAR
+// ═══════════════════════════════════════════════════════════════
+function showNav() {
+  navBar.classList.remove('hidden');
+  showNavBtn.classList.add('hidden');
+  clearTimeout(navTimer);
+  navTimer = setTimeout(hideNav, 5000);
+}
+function hideNav() {
+  navBar.classList.add('hidden');
+  showNavBtn.classList.remove('hidden');
+}
+showNavBtn.addEventListener('click', showNav);
+
+function updateNav() {
+  const hasSel = selectedId !== null;
+  navConnect.classList.toggle('disabled', !hasSel);
+  navDelete.classList.toggle('disabled',  !hasSel);
+}
+
+// Save
+navSave.addEventListener('click', doSaveImage);
+
+// Find Path
+navPath.addEventListener('click', () => {
+  if (!selectedId) return;
+  exitConnectMode();
+  mode = 'find-path';
+  pathSrc = selectedId;
+  navPath.classList.add('active');
+  hlEdges = [];
+  render();
+});
+
+// Connect
+navConnect.addEventListener('click', () => {
+  if (!selectedId || navConnect.classList.contains('disabled')) return;
+  exitPathMode();
+  hlEdges = [];
+  mode = 'connect';
+  connectSrc = selectedId;
+  navConnect.classList.add('active');
+  chooseLabel.classList.add('visible');
+});
+
+// Delete
+navDelete.addEventListener('click', deleteSelected);
+
+// Clear
+navClear.addEventListener('click', clearAll);
+
+// ═══════════════════════════════════════════════════════════════
+//  DELETE / CLEAR
+// ═══════════════════════════════════════════════════════════════
+function deleteSelected() {
+  if (!selectedId) return;
+  edges = edges.filter(e => e.from !== selectedId && e.to !== selectedId);
+  nodes = nodes.filter(n => n.id !== selectedId);
+  const el = document.getElementById('nd-' + selectedId);
+  if (el) el.remove();
+  selectedId = null;
+  exitConnectMode();
+  exitPathMode();
+  hlEdges = [];
+  updateNav();
+  render();
+  save();
+}
+function clearAll() {
+  nodes = []; edges = [];
+  document.querySelectorAll('.node').forEach(el => el.remove());
+  selectedId = null;
+  exitConnectMode();
+  exitPathMode();
+  hlEdges = [];
+  updateNav();
+  render();
+  save();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  KEYBOARD
+// ═══════════════════════════════════════════════════════════════
+document.addEventListener('keydown', e => {
+  if (e.target === createInp || e.target === distInp) return;
+  if (e.key === 'Backspace' || e.key === 'Delete') deleteSelected();
+  if (e.key === 'Escape') {
+    closeCreateForm();
+    closeDistForm();
+    exitConnectMode();
+    exitPathMode();
+    hlEdges = [];
+    selectedId = null;
+    updateNav();
+    render();
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════
+//  DIJKSTRA
+// ═══════════════════════════════════════════════════════════════
+function runDijkstra(srcId, tgtId) {
+  const dist = {}, prev = {};
+  nodes.forEach(n => { dist[n.id] = Infinity; prev[n.id] = null; });
+  dist[srcId] = 0;
+
+  const unvisited = new Set(nodes.map(n => n.id));
+
+  while (unvisited.size > 0) {
+    // min dist node in unvisited
+    let u = null;
+    unvisited.forEach(id => {
+      if (u === null || dist[id] < dist[u]) u = id;
+    });
+    if (u === null || dist[u] === Infinity) break;
+    unvisited.delete(u);
+    if (u === tgtId) break;
+
+    edges.filter(e => e.from === u || e.to === u).forEach(edge => {
+      const v = edge.from === u ? edge.to : edge.from;
+      if (!unvisited.has(v)) return;
+      const alt = dist[u] + edge.distance;
+      if (alt < dist[v]) {
+        dist[v] = alt;
+        prev[v] = { node: u, edge: edge.id };
+      }
+    });
+  }
+
+  // Reconstruct
+  const pathEdgeIds = [];
+  const pathNodeIds = [];
+  let cur = tgtId;
+  while (cur !== null) {
+    pathNodeIds.push(cur);
+    if (prev[cur]) { pathEdgeIds.push(prev[cur].edge); cur = prev[cur].node; }
+    else cur = null;
+  }
+
+  if (!pathNodeIds.includes(srcId)) {
+    alert('No path found between these nodes.');
+    exitPathMode();
+    return;
+  }
+
+  hlEdges = pathEdgeIds;
+  exitPathMode();
+  selectedId = null;
+  updateNav();
+  render();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  SAVE IMAGE (SVG)
+// ═══════════════════════════════════════════════════════════════
+function doSaveImage() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const W = window.innerWidth, H = window.innerHeight;
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+  svg.setAttribute('xmlns', ns);
+
+  // bg
+  const defs = document.createElementNS(ns, 'defs');
+  const pat  = document.createElementNS(ns, 'pattern');
+  pat.setAttribute('id','gp'); pat.setAttribute('patternUnits','userSpaceOnUse');
+  pat.setAttribute('width','20'); pat.setAttribute('height','20');
+  ['M0,20 L20,0','M0,0 L20,20'].forEach(d => {
+    const p = document.createElementNS(ns,'path');
+    p.setAttribute('d',d); p.setAttribute('stroke','rgba(0,0,0,0.07)'); p.setAttribute('stroke-width','1');
+    pat.appendChild(p);
+  });
+  defs.appendChild(pat); svg.appendChild(defs);
+
+  const bgR = document.createElementNS(ns,'rect');
+  bgR.setAttribute('width',W); bgR.setAttribute('height',H); bgR.setAttribute('fill','#f5f5f5');
+  svg.appendChild(bgR);
+
+  const gridR = document.createElementNS(ns,'rect');
+  gridR.setAttribute('width',W); gridR.setAttribute('height',H); gridR.setAttribute('fill','url(#gp)');
+  svg.appendChild(gridR);
+
+  // edges
+  edges.forEach(edge => {
+    const f = nodes.find(n => n.id === edge.from);
+    const t = nodes.find(n => n.id === edge.to);
+    if (!f || !t) return;
+    const hl = hlEdges.includes(edge.id);
+    const line = document.createElementNS(ns,'line');
+    line.setAttribute('x1',f.x); line.setAttribute('y1',f.y);
+    line.setAttribute('x2',t.x); line.setAttribute('y2',t.y);
+    line.setAttribute('stroke', hl ? '#e00':'#555');
+    line.setAttribute('stroke-width','1.5');
+    line.setAttribute('stroke-dasharray','6 4');
+    svg.appendChild(line);
+    const tx = document.createElementNS(ns,'text');
+    tx.setAttribute('x',(f.x+t.x)/2); tx.setAttribute('y',(f.y+t.y)/2-5);
+    tx.setAttribute('text-anchor','middle'); tx.setAttribute('font-size','12');
+    tx.setAttribute('fill', hl ? '#e00':'#444'); tx.setAttribute('font-family','Segoe UI,sans-serif');
+    tx.textContent = edge.distance; svg.appendChild(tx);
+  });
+
+  // nodes
+  nodes.forEach(node => {
+    const hl  = isNodeInPath(node.id) && hlEdges.length > 0;
+    const sel = node.id === selectedId;
+    const color = (hl || sel) ? '#e00' : '#222';
+    const c = document.createElementNS(ns,'circle');
+    c.setAttribute('cx',node.x); c.setAttribute('cy',node.y); c.setAttribute('r','26');
+    c.setAttribute('fill','#fff'); c.setAttribute('stroke',color); c.setAttribute('stroke-width','2');
+    svg.appendChild(c);
+    const tx = document.createElementNS(ns,'text');
+    tx.setAttribute('x',node.x); tx.setAttribute('y',node.y+5);
+    tx.setAttribute('text-anchor','middle'); tx.setAttribute('font-size','14');
+    tx.setAttribute('font-weight','600'); tx.setAttribute('fill',color);
+    tx.setAttribute('font-family','Segoe UI,sans-serif');
+    tx.textContent = node.label; svg.appendChild(tx);
+  });
+
+  const blob = new Blob([new XMLSerializer().serializeToString(svg)], {type:'image/svg+xml'});
+  const url  = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'result.svg';
+  document.body.appendChild(a); a.click();
+  document.body.removeChild(a); URL.revokeObjectURL(url);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════════════
+load();
+render();
+showNav();
+</script>
+</body>
+</html>
